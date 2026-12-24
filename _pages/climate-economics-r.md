@@ -207,49 +207,40 @@ library(fixest)
 # ==============================================================================
 # 1. PULL COUNTRY-LEVEL GDP PER CAPITA GROWTH (WORLD BANK)
 # ==============================================================================
-countries <- c("NOR", "CAN", "GBR", "USA", "FRA", "JPN", "CHN",
-               "ESP", "MEX", "BRA", "IND", "NGA", "IDN", "EGY")
+# countries <- c("NOR", "CAN", "GBR", "USA", "FRA", "JPN", "CHN",
+#                "ESP", "MEX", "BRA", "IND", "NGA", "IDN", "EGY")
 
 gdp_panel <- WDI(
-  country = countries,
+  country = "all",
   indicator = c("gdp_pc_growth" = "NY.GDP.PCAP.KD.ZG"),
   start = 1961,
-  end = 2023
+  end = 2023,
+  extra = TRUE
 ) %>%
-  select(iso3c, country, year, gdp_pc_growth) %>%
+    filter(region != "Aggregates") %>%
+  select(iso3c, country, region, year, gdp_pc_growth) %>%
   mutate(growth = gdp_pc_growth / 100) %>%
   drop_na()
 
 # ==============================================================================
 # 2. PAIR WITH TEMPERATURE & PRECIPITATION DATA
 # ==============================================================================
-# Synthetic weather placeholder centered on realistic country baselines.
-# Replace with real BHM(2015) / CRU TS data for exact empirical replication.
-set.seed(42)
-baseline_temps <- tibble(
-  iso3c = countries,
-  base_temp = c(1.5, -5.0, 9.0, 12.0, 11.5, 11.0, 7.0,
-                14.5, 21.0, 25.0, 24.5, 27.0, 26.0, 22.5),
-  base_prec = c(1400, 500, 1200, 700, 860, 1600, 650,
-                630, 750, 1700, 1080, 1150, 2700, 50)
-)
+x <- read.csv("https://mattdburke.github.io/files/cru_country_panel_1961_2023.csv")
 
 panel_data <- gdp_panel %>%
-  left_join(baseline_temps, by = "iso3c") %>%
+  inner_join(x, by = c("iso3c", "year")) %>%
   mutate(
     t = year - 1961,
-    temp = base_temp + 0.02 * t + rnorm(n(), 0, 0.7),
-    prec = pmax(10, base_prec + rnorm(n(), 0, 120)),
-    # Inject BHM-style concave signal (~13°C optimum) for demonstration
-    bhm_signal = 0.0127 * (temp - base_temp) - 0.000487 * (temp^2 - base_temp^2),
-    growth_demo = growth + bhm_signal
-  )
+    temp = temp_popw,
+    prec = prec_popw
+  ) %>%
+  drop_na(temp, prec)
 
 # ==============================================================================
 # 3. ESTIMATE BHM (2015) QUADRATIC PANEL REGRESSION (fixest)
 # ==============================================================================
 bhm_mod <- feols(
-  growth_demo ~ temp + I(temp^2) + prec + I(prec^2) |
+  growth ~ temp + I(temp^2) + prec + I(prec^2) |
     iso3c + year + iso3c[t] + iso3c[t^2],
   cluster = ~iso3c,
   data = panel_data
@@ -337,6 +328,204 @@ p2 <- ggplot(proj_bhm, aes(x = year, y = pct_diff, color = archetype)) +
 
 print(p2)
 ```
+Additional for replication of Kahn et al. (2021)
+
+```r
+
+library(zoo)
+
+# ==============================================================================
+# 6. BUILD KAHN ET AL. (2021) SCALED TEMPERATURE DEVIATIONS (Eq. 1)
+# ==============================================================================
+m_window <- 30  # Benchmark historical norm window (also test 20 or 40)
+scale_m  <- 2 / (m_window + 1)
+
+kahn_panel <- gdp_panel %>%
+  inner_join(x, by = c("iso3c", "year")) %>%
+  arrange(iso3c, year) %>%
+  group_by(iso3c) %>%
+  mutate(
+    # Lagged m-year moving average temperature (excludes current year t)
+    temp_norm = lag(
+      rollapply(temp_popw, width = m_window, FUN = mean,
+                align = "right", fill = NA, na.rm = TRUE),
+      n = 1
+    ),
+    # Scaled deviation from norm: (2 / (m + 1)) * (T_it - T*_i,t-1)
+    t_tilde = scale_m * (temp_popw - temp_norm),
+    # Split into positive (warmer) and negative (cooler) deviations
+    d_dev_pos = pmax(t_tilde, 0) - lag(pmax(t_tilde, 0)),
+    d_dev_neg = pmin(t_tilde, 0) - lag(pmin(t_tilde, 0)),
+    # Lags for ARDL(2, 2) specification
+    growth_l1    = lag(growth, 1),
+    growth_l2    = lag(growth, 2),
+    d_dev_pos_l1 = lag(d_dev_pos, 1),
+    d_dev_pos_l2 = lag(d_dev_pos, 2),
+    d_dev_neg_l1 = lag(d_dev_neg, 1),
+    d_dev_neg_l2 = lag(d_dev_neg, 2)
+  ) %>%
+  ungroup() %>%
+  drop_na(d_dev_pos_l2, d_dev_neg_l2, growth_l2)
+
+cat(sprintf("Kahn et al. panel: %d countries, %d observations (%d–%d).\n",
+            n_distinct(kahn_panel$iso3c), nrow(kahn_panel),
+            min(kahn_panel$year), max(kahn_panel$year)))
+
+# ==============================================================================
+# 7. ESTIMATE ARDL(2, 2) PANEL REGRESSION & LONG-RUN MULTIPLIERS
+# ==============================================================================
+kahn_mod <- feols(
+  growth ~ growth_l1 + growth_l2 +
+           d_dev_pos + d_dev_pos_l1 + d_dev_pos_l2 +
+           d_dev_neg + d_dev_neg_l1 + d_dev_neg_l2 | iso3c,
+  cluster = ~iso3c,
+  data = kahn_panel
+)
+
+summary(kahn_mod)
+
+# Long-run cumulative effect per +1°C/yr persistent deviation:
+# theta = sum(beta_l) / (1 - sum(phi_l))
+b <- coef(kahn_mod)
+denom <- 1 - (b["growth_l1"] + b["growth_l2"])
+
+lr_pos <- (b["d_dev_pos"] + b["d_dev_pos_l1"] + b["d_dev_pos_l2"]) / denom
+lr_neg <- (b["d_dev_neg"] + b["d_dev_neg_l1"] + b["d_dev_neg_l2"]) / denom
+
+# Effect of a persistent +0.01°C/year warming trend (in percentage points/year)
+cat(sprintf(
+  "\nLong-run growth impact of a persistent +0.01°C/yr deviation (m = %d):\n  Warmer than norm (theta+ * 0.01): %.4f percentage points/yr\n  Cooler than norm (theta- * 0.01): %.4f percentage points/yr\n",
+  m_window, lr_pos * 0.01 * 100, lr_neg * 0.01 * 100
+))
+
+# ==============================================================================
+# 8. ROBUSTNESS: SENSITIVITY TO HISTORICAL NORM WINDOW (m = 20, 30, 40)
+# ==============================================================================
+run_kahn_m <- function(m) {
+  sm <- 2 / (m + 1)
+  df <- gdp_panel %>%
+    inner_join(x, by = c("iso3c", "year")) %>%
+    arrange(iso3c, year) %>%
+    group_by(iso3c) %>%
+    mutate(
+      temp_norm = lag(
+        rollapply(temp_popw, width = m, FUN = mean,
+                  align = "right", fill = NA, na.rm = TRUE),
+        n = 1
+      ),
+      t_tilde      = sm * (temp_popw - temp_norm),
+      d_dev_pos    = pmax(t_tilde, 0) - lag(pmax(t_tilde, 0)),
+      d_dev_neg    = pmin(t_tilde, 0) - lag(pmin(t_tilde, 0)),
+      growth_l1    = lag(growth, 1),
+      growth_l2    = lag(growth, 2),
+      d_dev_pos_l1 = lag(d_dev_pos, 1),
+      d_dev_pos_l2 = lag(d_dev_pos, 2),
+      d_dev_neg_l1 = lag(d_dev_neg, 1),
+      d_dev_neg_l2 = lag(d_dev_neg, 2)
+    ) %>%
+    ungroup() %>%
+    drop_na(d_dev_pos_l2, d_dev_neg_l2, growth_l2)
+
+  mod <- feols(
+    growth ~ growth_l1 + growth_l2 +
+             d_dev_pos + d_dev_pos_l1 + d_dev_pos_l2 +
+             d_dev_neg + d_dev_neg_l1 + d_dev_neg_l2 | iso3c,
+    cluster = ~iso3c,
+    data = df
+  )
+
+  cm <- coef(mod)
+  d  <- 1 - (cm["growth_l1"] + cm["growth_l2"])
+  tibble(
+    m_window  = paste0("m = ", m, " yrs"),
+    lr_pos_pp_per_0.01C = ((cm["d_dev_pos"] + cm["d_dev_pos_l1"] + cm["d_dev_pos_l2"]) / d) * 0.01 * 100,
+    lr_neg_pp_per_0.01C = ((cm["d_dev_neg"] + cm["d_dev_neg_l1"] + cm["d_dev_neg_l2"]) / d) * 0.01 * 100
+  )
+}
+
+kahn_sensitivity <- map_dfr(c(20, 30, 40), run_kahn_m)
+print(kahn_sensitivity)
+
+# ==============================================================================
+# 9. PROJECT GDP PER CAPITA IMPACT TO 2100: GLOBAL, INDIA, USA & CHINA
+# ==============================================================================
+# Estimate each country's historical annual warming rate (°C/yr) from CRU TS
+country_trends <- x %>%
+  filter(iso3c %in% c("IND", "USA", "CHN")) %>%
+  group_by(iso3c) %>%
+  summarise(
+    warming_rate = coef(lm(temp_popw ~ year))[["year"]],
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = recode(iso3c,
+                   "IND" = "India",
+                   "USA" = "United States",
+                   "CHN" = "China")
+  )
+
+# Add a benchmark Global persistent warming scenario (RCP 8.5 ≈ +0.04°C/yr)
+warming_scenarios <- bind_rows(
+  tibble(iso3c = "GLB", warming_rate = 0.04, label = "Global (+0.04°C/yr benchmark)"),
+  country_trends
+) %>%
+  mutate(
+    label = if_else(
+      iso3c == "GLB",
+      label,
+      sprintf("%s (+%.3f°C/yr trend)", label, warming_rate)
+    )
+  )
+
+print(warming_scenarios)
+
+years_proj <- 2025:2100
+g_base     <- 0.020  # 2.0% baseline annual GDP per capita growth
+
+# Because t_tilde is scaled by 2/(m+1), steady-state deviation equals warming_rate
+proj_kahn <- crossing(warming_scenarios, year = years_proj) %>%
+  arrange(label, year) %>%
+  group_by(label) %>%
+  mutate(
+    t = year - min(year),
+    # Ramp linearly up to the steady-state scaled deviation over m_window years
+    cum_t_tilde = pmin(warming_rate * t * scale_m, warming_rate),
+    delta_g     = lr_pos * cum_t_tilde,
+    gdp_no_cc   = 100 * (1 + g_base)^t,
+    gdp_kahn    = 100 * cumprod(1 + g_base + delta_g),
+    pct_diff    = (gdp_kahn / gdp_no_cc - 1) * 100
+  ) %>%
+  ungroup()
+
+p3 <- ggplot(proj_kahn, aes(x = year, y = pct_diff, color = label, linetype = label)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = c(
+    "Global (+0.04°C/yr benchmark)" = "black",
+    setNames(c("darkorange3", "steelblue4", "firebrick"),
+             warming_scenarios$label[warming_scenarios$iso3c != "GLB"])
+  )) +
+  scale_linetype_manual(values = c(
+    "Global (+0.04°C/yr benchmark)" = "dashed",
+    setNames(c("solid", "solid", "solid"),
+             warming_scenarios$label[warming_scenarios$iso3c != "GLB"])
+  )) +
+  labs(
+    title = "Kahn et al. (2021) Projected GDP per Capita Impact to 2100",
+    subtitle = sprintf("Global benchmark (+0.04°C/yr) vs. historical country warming trends (m = %d yrs)", m_window),
+    x = "Year",
+    y = "GDP per Capita vs. Baseline (%)",
+    color = "Scenario / Country",
+    linetype = "Scenario / Country"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "bottom") +
+  guides(color = guide_legend(nrow = 2), linetype = guide_legend(nrow = 2))
+
+print(p3)
+
+```
+
 
 ---
 
