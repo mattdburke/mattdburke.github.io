@@ -1,3 +1,20 @@
+---
+layout: default
+title: "Replicating Classic Climate Economics Models in R"
+---
+
+<script>
+  MathJax = {
+    tex: {
+      inlineMath: [['$', '$'], ['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']]
+    }
+  };
+</script>
+<script id="MathJax-script" async
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js">
+</script>
+
 # Replicating Classic Climate Economics Models in R: Damage Functions & Growth Regressions
 
 Climate economics relies on **damage functions** to translate rising global temperatures into economic losses. Over the past few decades, two major frameworks have dominated the literature:
