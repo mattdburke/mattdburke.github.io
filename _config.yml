@@ -82,7 +82,7 @@ analytics:
 author:
   name             : "Matt Burke"
   avatar           : "mb.png"    #"profile.png""
-  bio              : "Lecturer in Finance at the <a href='https://sheffield.ac.uk/management/people/academic-staff/afm/matt-burke'>University of Sheffield</a>."
+  bio              : "Lecturer in Finance at the <a href='https://sheffield.ac.uk/management/people/academic-staff/afm/matt-burke'>University of Sheffield</a>"
   # bio              : "Senior Lecturer in Finance at Sheffield Hallam University"
   location         : "Sheffield"
   employer         :

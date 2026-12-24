@@ -17,8 +17,6 @@ author_profile: true
   src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js">
 </script>
 
-# Replicating Classic Climate Economics Models in R: Damage Functions & Growth Regressions
-
 Climate economics relies on **damage functions** to translate rising global temperatures into economic losses. Over the past few decades, two major frameworks have dominated the literature:
 
 1. **Level-effect models (Aggregate IAMs):** Warming destroys a fraction of *current* GDP in a given year (e.g., Nordhaus's DICE model, Weitzman's tipping-point curves, and Howard & Sterner's meta-analysis).
@@ -330,6 +328,49 @@ print(p2)
 ```
 Additional for replication of Kahn et al. (2021)
 
+## The Kahn et al. (2021) Approach: Persistent Deviations from the Norm
+
+While Burke, Hsiang & Miguel (2015) estimate how GDP growth responds to the **level** of temperature ($T_{it}$), **Kahn et al. (2021)** (*Energy Economics*) argue that economies adapt to their *average* local climate over time. What disrupts long-run growth is not being "hot" or "cold" per se, but experiencing **persistent temperature deviations from a historical norm**.
+
+### 1. Measuring Deviations from the Historical Norm
+
+For each country $i$ in year $t$, Kahn et al. construct a rolling $m$-year historical temperature average (using $m = 30$ years as the benchmark):
+
+$$T^*_{i,t-1}(m) = \frac{1}{m} \sum_{j=1}^{m} T_{i,t-j}$$
+
+The scaled temperature deviation is then defined as:
+
+$$\tilde{T}_{it}(m) = \frac{2}{m+1}\Big[T_{it} - T^*_{i,t-1}(m)\Big]$$
+
+> **Why the $\frac{2}{m+1}$ scaling factor?**  
+> If a country warms at a constant linear rate of $b$ °C per year, the gap between today's temperature and its trailing $m$-year average ($T_{it} - T^*_{i,t-1}(m)$) converges in steady state to $b \cdot \frac{m+1}{2}$. Multiplying by $\frac{2}{m+1}$ cancels that window length out, so $\tilde{T}_{it}(m)$ is measured directly in **annual warming-rate units (°C/year)**—allowing fair comparisons across different choices of $m$ (20, 30, or 40 years).
+
+---
+
+### 2. Allowing for Asymmetric Effects
+
+To capture the idea that unexpected heatwaves and cold snaps may affect economies differently, the deviation is split into **positive** (warmer-than-normal) and **negative** (cooler-than-normal) components:
+
+$$\tilde{T}^+_{it}(m) = \max\big(\tilde{T}_{it}(m),\, 0\big), \qquad \tilde{T}^-_{it}(m) = \min\big(\tilde{T}_{it}(m),\, 0\big)$$
+
+These enter a dynamic panel **ARDL($p, p$)** regression in first differences:
+
+$$\Delta y_{it} = \alpha_i + \sum_{\ell=1}^{p} \phi_\ell \Delta y_{i,t-\ell} + \sum_{\ell=0}^{p} \beta^+_\ell \Delta \tilde{T}^+_{it-\ell}(m) + \sum_{\ell=0}^{p} \beta^-_\ell \Delta \tilde{T}^-_{it-\ell}(m) + \varepsilon_{it}$$
+
+where $\Delta y_{it}$ is annual real GDP per capita growth and $\alpha_i$ captures country fixed effects.
+
+The **long-run cumulative growth effect** of a persistent deviation is given by the ARDL multiplier:
+
+$$\theta^+ = \frac{\sum_{\ell=0}^{p} \beta^+_\ell}{1 - \sum_{\ell=1}^{p} \phi_\ell}, \qquad \theta^- = \frac{\sum_{\ell=0}^{p} \beta^-_\ell}{1 - \sum_{\ell=1}^{p} \phi_\ell}$$
+
+---
+
+### 3. The Core Economic Intuition
+
+* **Weather vs. Climate (Adaptation):** BHM (2015) imply a universal "optimal" temperature near 13°C, predicting that hot countries always suffer more from an extra degree of warming while cold countries gain. Kahn et al. (2021) instead assume that both Norway and India have adapted infrastructure, agriculture, and labor norms to their own historical baselines.
+* **Persistent Shocks Hurt Growth:** Under Kahn et al.'s specification, **any** country—rich or poor, cold or hot—whose temperature drifts persistently above its historical norm experiences slower GDP per capita growth ($\theta^+ < 0$). Even a seemingly small drag (e.g., $-0.05$ percentage points per year for a $+0.01$°C/yr trend) compounds over decades into substantial GDP losses by 2100.
+* **Why Cold, Temperate, and Hot Countries Diverge:** Because the pooled regression estimates a single global slope $\theta^+$, cross-country differences in the 2100 projection graph are driven by **how fast each country is warming relative to its own past** (rather than its starting temperature $T_0$). Countries experiencing faster regional warming trends drift further above their trailing norm and accumulate larger compounding losses.
+
 ```r
 
 library(zoo)
@@ -529,6 +570,117 @@ print(p3)
 
 ---
 
+## The mathematical intuition between level and growth effects
+
+## Why This Matters: Level vs. Growth Effects in Climate Economics
+
+A single question drives much of the debate in climate macroeconomics: **does warming hit the *level* of GDP, or does it slow the *growth rate* of GDP?** The calculus below illustrates why even small differences between these two mechanisms compound into dramatically different projections by 2100.
+
+---
+
+### 1. A One-Time Shift: Level Drop vs. Growth Drag
+
+Consider a baseline economy where GDP per capita $Y(t)$ grows at a constant rate $g > 0$:
+
+$$Y_0(t) = Y(0) e^{gt}$$
+
+Now suppose a permanent warming shift hits at $t = 0$:
+
+* **Level effect** (damage factor $D \in (0,1)$ reduces output once and for all):
+  $$Y_L(t) = (1 - D) Y(0) e^{gt}$$
+* **Growth effect** (damage reduces the annual growth rate by $\delta > 0$):
+  $$Y_G(t) = Y(0) e^{(g - \delta)t}$$
+
+Taking natural logs turns exponential curves into straight lines:
+
+$$y_0(t) = \ln Y(0) + gt$$
+$$y_L(t) = \ln(1 - D) + \ln Y(0) + gt$$
+$$y_G(t) = \ln Y(0) + (g - \delta)t$$
+
+Differentiating each with respect to time $t$ gives the instantaneous growth rate $\frac{dy}{dt} = \frac{1}{Y}\frac{dY}{dt}$:
+
+$$\frac{dy_0}{dt} = g, \qquad \frac{dy_L}{dt} = g, \qquad \frac{dy_G}{dt} = g - \delta$$
+
+Because $\ln(1 - D)$ is a constant, its derivative is zero:
+
+* Under a **level effect**, $\frac{dy_L}{dt} - \frac{dy_0}{dt} = 0$. The economy drops to a lower parallel path, then resumes growing at the exact same rate $g$.
+* Under a **growth effect**, $\frac{dy_G}{dt} - \frac{dy_0}{dt} = -\delta$. The slope of the economy flattens permanently.
+
+---
+
+### 2. How Tiny Growth Drags Compound Over Decades
+
+Suppose warming rises linearly over $H$ years at a constant rate $b$ °C per year, so $T(t) - T(0) = bt$. If each additional 1°C of warming trims $\gamma > 0$ from the annual growth rate, the instantaneous drag at time $t$ is:
+
+$$\Delta g(t) = -\gamma \big(T(t) - T(0)\big) = -\gamma b t$$
+
+To find the **cumulative log-GDP loss** by year $H$, we integrate that drag over time:
+
+$$\Delta y(H) = \int_0^H (-\gamma b t)\, dt = -\gamma b \left[\frac{t^2}{2}\right]_0^H = -\frac{1}{2}\gamma b H^2$$
+
+Converting back to a percentage change in the *level* of GDP per capita gives:
+
+$$\frac{Y(H) - Y_0(H)}{Y_0(H)} = e^{-\frac{1}{2}\gamma b H^2} - 1$$
+
+To put real numbers on this: over $H = 75$ years (2025 to 2100) with $b = 0.04$ °C/yr ($+3.0^\circ\text{C}$ total warming) and a seemingly tiny drag of $\gamma = 0.002$ ($0.2$ percentage points per °C):
+
+$$\Delta y(75) = -\frac{1}{2}(0.002)(0.04)(75)^2 = -0.225$$
+
+$$e^{-0.225} - 1 \approx -0.2015 \quad (\mathbf{-20.1\%})$$
+
+A fraction of a percentage point off annual growth compounds into **more than one-fifth of global output lost** by 2100.
+
+---
+
+### 3. Why Hot and Cold Countries Diverge (BHM 2015)
+
+In Burke, Hsiang & Miguel (2015), temperature enters growth quadratically:
+
+$$g(T) = \beta_1 T + \beta_2 T^2$$
+
+with empirical estimates around $\beta_1 = 0.0127$ and $\beta_2 = -0.000487$. The first derivative gives the marginal effect of an extra $+1^\circ\text{C}$ of warming:
+
+$$g'(T) = \beta_1 + 2\beta_2 T$$
+
+Setting $g'(T^*) = 0$ locates the **optimal annual temperature**:
+
+$$T^* = -\frac{\beta_1}{2\beta_2} = -\frac{0.0127}{2(-0.000487)} \approx \mathbf{13.04^\circ\text{C}}$$
+
+Because the second derivative is negative everywhere—$g''(T) = 2\beta_2 = -0.000974 < 0$—the curve is strictly concave and $T^*$ is a global peak. As a result, the exact same $+1^\circ\text{C}$ of warming pushes countries in opposite directions depending on where they start:
+
+* **Cold economy ($T = 5^\circ\text{C}$):**
+  $$g'(5) = 0.0127 - 0.000974(5) = +0.00783 \quad (\mathbf{+0.78\text{ pp per }+1^\circ\text{C}})$$
+* **Hot economy ($T = 25^\circ\text{C}$):**
+  $$g'(25) = 0.0127 - 0.000974(25) = -0.01165 \quad (\mathbf{-1.17\text{ pp per }+1^\circ\text{C}})$$
+
+---
+
+### 4. The Crossover Point: Why Time Horizon Changes Everything
+
+Over short horizons, a large level drop looks far worse than a tiny growth drag. Compare an immediate, permanent **10% level drop** ($D = 0.10$, so $\ln(1 - D) \approx -0.10536$) against a **0.3 pp/yr growth drag** ($\delta = 0.003$). They produce the exact same log-GDP loss at crossover time $t^*$:
+
+$$\ln(1 - D) = -\delta t^* \implies t^* = -\frac{\ln(1 - D)}{\delta} = \frac{0.10536}{0.003} \approx \mathbf{35.1\text{ years}}$$
+
+* For **$t < 35.1$ years**, the immediate level shock dominates.
+* For **$t > 35.1$ years**, the growth effect overtakes it—and because it never stops compounding, *any* permanent growth drag $\delta > 0$ eventually surpasses *any* finite level loss $D < 1$.
+
+---
+
+### 5. What Happens If Warming Stabilizes?
+
+In Nordhaus's DICE model, damages hit the *level* of output as a quadratic function of warming, $D(t) = \psi\big(\Delta T(t)\big)^2$. Under linear warming ($\Delta T(t) = bt$), total cumulative level damages over $[0, H]$ are:
+
+$$\int_0^H \psi (bt)^2\, dt = \frac{1}{3}\psi b^2 H^3$$
+
+By comparison, integrating the cumulative log loss from a growth-effect model ($\frac{1}{2}\gamma b t^2$) over $[0, H]$ yields:
+
+$$\int_0^H \frac{1}{2}\gamma b t^2\, dt = \frac{1}{6}\gamma b H^3$$
+
+While both scale with $H^3$ along a *rising* temperature path, they part ways dramatically the moment **warming stops** ($\Delta T(t) = \Delta T_{\max}$ constant):
+
+* Under a **level effect (DICE)**, annual damages freeze at $\psi(\Delta T_{\max})^2$ and the economy resumes growing at its full baseline rate $g$.
+* Under a **growth effect**, the annual growth drag freezes at $-\gamma \Delta T_{\max}$, meaning the gap between actual and baseline GDP continues to widen every single year forever.
+
 ## Further Reading & Data Links
 
 * **World Bank API / Indicators:** [data.worldbank.org](https://data.worldbank.org/)
@@ -537,3 +689,4 @@ print(p3)
 * **Weitzman (2012) — *Environmental and Resource Economics*:** [GHG Targets as Insurance Against Catastrophic Climate Damages](https://doi.org/10.1007/s10640-012-9577-z)
 * **Howard & Sterner (2017) — *Environmental and Resource Economics*:** [Few and Not So Far Between: A Meta-analysis of Climate Damage Estimates](https://doi.org/10.1007/s10640-017-0166-z)
 * **Burke, Hsiang & Miguel (2015) — *Nature*:** [Global non-linear effect of temperature on economic production](https://www.nature.com/articles/nature15725) | [Replication Data (Stanford Digital Repository)](https://purl.stanford.edu/wb587wt4560)
+
