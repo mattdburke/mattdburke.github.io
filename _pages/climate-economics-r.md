@@ -681,6 +681,204 @@ While both scale with $H^3$ along a *rising* temperature path, they part ways dr
 * Under a **level effect (DICE)**, annual damages freeze at $\psi(\Delta T_{\max})^2$ and the economy resumes growing at its full baseline rate $g$.
 * Under a **growth effect**, the annual growth drag freezes at $-\gamma \Delta T_{\max}$, meaning the gap between actual and baseline GDP continues to widen every single year forever.
 
+
+## Diagnostic Visualizations: BHM (2015) vs. Kahn et al. (2021)
+
+The four visualizations below connect the econometric regressions directly back to the data and the calculus. Each code block is designed to run using the primary objects already in your R environment (`x`, `bhm_mod`, `kahn_panel`, and `m_window`).
+
+---
+
+### 1. Where Real Countries Sit on the BHM Curve (with 95% CI Ribbon)
+
+Rather than plotting only a point-estimate parabola, this visualization uses the variance–covariance matrix (`vcov(bhm_mod)`) to draw a **95% delta-method confidence band** around the estimated peak $T^*$. Overlaying real countries at their 2000–2023 population-weighted average temperatures shows both **statistical uncertainty** (wider bands in the tails) and why colder nations sit on the *upward* slope while hotter nations sit on the *downward* slope.
+
+```r
+# ==============================================================================
+# 1. BHM RESPONSE CURVE WITH 95% CI RIBBON & REAL COUNTRY MARKERS
+# ==============================================================================
+# Extract coefficients and variance-covariance matrix from your fitted model
+b_vec <- coef(bhm_mod)[c("temp", "I(temp^2)")]
+V_mat <- vcov(bhm_mod)[c("temp", "I(temp^2)"), c("temp", "I(temp^2)")]
+T_ref <- -b_vec[1] / (2 * b_vec[2])  # Estimated peak
+
+# Build grid and compute delta-method standard errors relative to T_ref
+curve_df <- tibble(T = seq(0, 30, by = 0.25)) %>%
+  rowwise() %>%
+  mutate(
+    # Contrast vector: [T - T_ref, T^2 - T_ref^2]
+    dT  = list(c(T - T_ref, T^2 - T_ref^2)),
+    est = sum(unlist(dT) * b_vec) * 100,
+    se  = sqrt(as.numeric(t(unlist(dT)) %*% V_mat %*% unlist(dT))) * 100,
+    lo  = est - 1.96 * se,
+    hi  = est + 1.96 * se
+  ) %>%
+  ungroup()
+
+# Compute recent (2000–2023) population-weighted average temp for select countries
+focus_iso <- c("NOR", "CAN", "GBR", "USA", "CHN", "BRA", "IND", "NGA")
+country_pts <- x %>%
+  filter(iso3c %in% focus_iso, year >= 2000) %>%
+  group_by(iso3c) %>%
+  summarise(T_avg = mean(temp_popw, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    est = ((b_vec[1] * T_avg + b_vec[2] * T_avg^2) -
+           (b_vec[1] * T_ref + b_vec[2] * T_ref^2)) * 100
+  )
+
+p_bhm_ci <- ggplot(curve_df, aes(x = T, y = est)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), fill = "steelblue3", alpha = 0.25) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_vline(xintercept = T_ref, linetype = "dotted", color = "firebrick") +
+  geom_line(linewidth = 1.2, color = "steelblue4") +
+  geom_point(data = country_pts, aes(x = T_avg, y = est), color = "firebrick", size = 3) +
+  geom_text(data = country_pts, aes(x = T_avg, y = est, label = iso3c),
+            vjust = -1.1, size = 3.2, fontface = "bold") +
+  labs(
+    title = "Estimated BHM Growth Response & Where Real Countries Sit",
+    subtitle = sprintf("95%% delta-method CI relative to estimated optimum (%.1f°C); 2000–2023 country means", T_ref),
+    x = "Annual Population-Weighted Temperature (°C)",
+    y = "Growth Effect Relative to Optimum (percentage points)"
+  ) +
+  theme_minimal(base_size = 13)
+
+print(p_bhm_ci)
+```
+
+---
+
+### 2. Seeing the Kahn et al. Regressor: Temperature vs. Rolling Norm
+
+Kahn et al. (2021)'s scaled deviation $\tilde{T}_{it}(m)$ becomes much more intuitive once you see the raw annual temperature plotted against its trailing $m$-year moving average. Red shading marks years warmer than the historical norm (driving $\theta^+$), while blue shading marks cooler-than-normal years (driving $\theta^-$).
+
+```r
+# ==============================================================================
+# 2. VISUALIZING KAHN ET AL.'S TEMPERATURE NORM & DEVIATIONS
+# ==============================================================================
+kahn_vis <- kahn_panel %>%
+  filter(iso3c %in% c("USA", "IND", "CHN")) %>%
+  mutate(
+    country_lbl = recode(iso3c, "USA" = "United States", "IND" = "India", "CHN" = "China")
+  )
+
+p_norms <- ggplot(kahn_vis, aes(x = year)) +
+  geom_ribbon(
+    aes(ymin = pmin(temp_popw, temp_norm), ymax = temp_popw),
+    fill = "firebrick", alpha = 0.25
+  ) +
+  geom_ribbon(
+    aes(ymin = temp_popw, ymax = pmax(temp_popw, temp_norm)),
+    fill = "steelblue3", alpha = 0.25
+  ) +
+  geom_line(aes(y = temp_norm), color = "black", linetype = "dashed", linewidth = 0.9) +
+  geom_line(aes(y = temp_popw), color = "grey20", linewidth = 0.6) +
+  facet_wrap(~country_lbl, scales = "free_y", ncol = 1) +
+  labs(
+    title = sprintf("Observed Temperature vs. Trailing %d-Year Historical Norm", m_window),
+    subtitle = "Red shading = warmer than norm (drives θ+); blue shading = cooler than norm (drives θ−)",
+    x = "Year",
+    y = "Temperature (°C)"
+  ) +
+  theme_minimal(base_size = 13)
+
+print(p_norms)
+```
+
+---
+
+### 3. Window-Length Sensitivity ($m = 10, 20, 30, 40$ Years)
+
+In Kahn et al. (2021), the rolling norm window $m$ is a modeling choice. This plot compares how different window lengths alter what counts as "normal" for a single country: shorter windows chase recent weather and absorb warming rapidly, while longer windows anchor firmly to the cooler past.
+
+```r
+# ==============================================================================
+# 3. SENSITIVITY TO ROLLING WINDOW LENGTH (m = 10, 20, 30, 40)
+# ==============================================================================
+target_iso <- "USA"  # Swap to "IND", "GBR", "CHN", etc.
+m_grid <- c(10, 20, 30, 40)
+
+m_sens_df <- map_dfr(m_grid, function(m) {
+  x %>%
+    filter(iso3c == target_iso) %>%
+    arrange(year) %>%
+    mutate(
+      # Trailing m-year mean (lagged by 1 year)
+      temp_norm = zoo::rollmean(lag(temp_popw, 1), k = m, fill = NA, align = "right"),
+      m_label   = sprintf("m = %d years", m)
+    )
+}) %>%
+  filter(!is.na(temp_norm), year >= 1995)
+
+p_m_sens <- ggplot(m_sens_df, aes(x = year)) +
+  geom_line(aes(y = temp_popw), color = "grey75", linewidth = 0.6) +
+  geom_line(aes(y = temp_norm, color = m_label), linewidth = 1.1) +
+  scale_color_viridis_d(option = "plasma", end = 0.85) +
+  labs(
+    title = sprintf("How the Rolling Norm Window (m) Changes What Counts as 'Normal' (%s)", target_iso),
+    subtitle = "Grey = observed annual temp; colored lines = trailing m-year average",
+    x = "Year",
+    y = "Population-Weighted Temperature (°C)",
+    color = "Window Length"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "bottom")
+
+print(p_m_sens)
+```
+
+---
+
+### 4. Marginal Growth Effect Curve: $g'(T)$ (The Derivative Plot)
+
+Plotting the **first derivative** of the BHM quadratic curve, $g'(T) = \hat{\beta}_1 + 2\hat{\beta}_2 T$, connects the calculus walkthrough straight back to the empirical estimates. The curve crosses zero at the optimal temperature $T^*$, and the 95% confidence band highlights where marginal effects are statistically indistinguishable from zero.
+
+```r
+# ==============================================================================
+# 4. MARGINAL GROWTH EFFECT g'(T) WITH 95% CI & COUNTRY MARKERS
+# ==============================================================================
+b_vec <- coef(bhm_mod)[c("temp", "I(temp^2)")]
+V_mat <- vcov(bhm_mod)[c("temp", "I(temp^2)"), c("temp", "I(temp^2)")]
+T_ref <- -b_vec[1] / (2 * b_vec[2])
+
+deriv_df <- tibble(T = seq(0, 30, by = 0.25)) %>%
+  rowwise() %>%
+  mutate(
+    # Gradient of g'(T) = b1 + 2*b2*T with respect to [b1, b2] is [1, 2*T]
+    grad = list(c(1, 2 * T)),
+    est  = sum(unlist(grad) * b_vec) * 100,
+    se   = sqrt(as.numeric(t(unlist(grad)) %*% V_mat %*% unlist(grad))) * 100,
+    lo   = est - 1.96 * se,
+    hi   = est + 1.96 * se
+  ) %>%
+  ungroup()
+
+focus_iso <- c("NOR", "CAN", "GBR", "USA", "CHN", "BRA", "IND", "NGA")
+country_deriv <- x %>%
+  filter(iso3c %in% focus_iso, year >= 2000) %>%
+  group_by(iso3c) %>%
+  summarise(T_avg = mean(temp_popw, na.rm = TRUE), .groups = "drop") %>%
+  mutate(est = (b_vec[1] + 2 * b_vec[2] * T_avg) * 100)
+
+p_deriv <- ggplot(deriv_df, aes(x = T, y = est)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), fill = "darkorange2", alpha = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey45") +
+  geom_vline(xintercept = T_ref, linetype = "dotted", color = "firebrick") +
+  geom_line(linewidth = 1.2, color = "darkorange3") +
+  geom_point(data = country_deriv, aes(x = T_avg, y = est), color = "steelblue4", size = 3) +
+  geom_text(data = country_deriv, aes(x = T_avg, y = est, label = iso3c),
+            vjust = -1.1, size = 3.2, fontface = "bold") +
+  labs(
+    title = "Marginal Effect of +1°C on Annual GDP Growth: g'(T)",
+    subtitle = sprintf("First derivative of the BHM quadratic curve; crosses zero at T* = %.1f°C", T_ref),
+    x = "Annual Population-Weighted Temperature (°C)",
+    y = "Δ Growth Rate per +1°C (percentage points)"
+  ) +
+  theme_minimal(base_size = 13)
+
+print(p_deriv)
+```
+
+
+
 ## Further Reading & Data Links
 
 * **World Bank API / Indicators:** [data.worldbank.org](https://data.worldbank.org/)
