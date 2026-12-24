@@ -1,6 +1,8 @@
 ---
-layout: default
+permalink: /climate-economics-r/
 title: "Replicating Classic Climate Economics Models in R"
+excerpt: "Damage functions, 2100 projections, and Burke, Hsiang & Miguel (2015) panel regressions in R."
+author_profile: true
 ---
 
 <script>
