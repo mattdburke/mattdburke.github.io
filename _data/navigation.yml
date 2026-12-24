@@ -19,5 +19,5 @@ main:
     # url: /cv/
     url: /files/CV.pdf
     
-  # - title: "Guide"
-  #   url: /markdown/
+  - title: "Climate Economics Replication"
+    url: /pages/climate-economics.md
